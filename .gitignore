@@ -208,5 +208,11 @@ __marimo__/
 
 # outros
 
+# ignora tudo dentro de data (recursivo)
 */data/**
 
+# re-inclui apenas os diretórios (necessário)
+!*/data/**/
+
+# re-inclui SOMENTE os .gitkeep
+!*/data/**/.gitkeep
