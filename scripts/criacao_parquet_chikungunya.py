@@ -2,6 +2,8 @@ import os
 import requests
 import zipfile
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 # ==============================
 # CONFIGURAÇÕES
@@ -28,7 +30,6 @@ COLUNAS = [
     'CS_RACA',
     'CS_ESCOL_N',
     'ID_PAIS',
-    'ID_OCUPA_N',
     'CLASSI_FIN',
     'TPAUTOCTO',
     'COUFINF',
@@ -82,16 +83,6 @@ print(f"Arquivo CSV encontrado: {csv_path}")
 # PROCESSAMENTO EM CHUNKS
 # ==============================
 
-# df_preview = pd.read_csv(
-#     csv_path,
-#     sep=",",
-#     encoding="latin1",
-#     nrows=5
-# )
-
-# print(df_preview.columns.tolist())
-
-
 print("Processando dados...")
 
 chunks = pd.read_csv(
@@ -99,48 +90,42 @@ chunks = pd.read_csv(
     sep=",",
     encoding="latin1",
     usecols=COLUNAS,
+    dtype=str,
     chunksize=CHUNKSIZE
 )
 
-df_list = []
+parquet_writer = None
 
 for i, chunk in enumerate(chunks):
-    print(f"Chunk {i+1}")
+    print(f"\nChunk {i+1}")
+    print("Antes do filtro:", len(chunk))
 
     # ==========================
-    # FILTROS (SUAS REGRAS)
+    # FILTRO: ÓBITO POR DENGUE
     # ==========================
+    chunk = chunk[chunk["EVOLUCAO"] == "2"]
 
-    # tipo notificação = 2 (individual)
-    chunk = chunk[chunk["TP_NOT"] == 2]
+    print("Após EVOLUCAO:", len(chunk))
 
-    # classificação final = 1
-    chunk = chunk[chunk["CLASSI_FIN"] == 1]
+    # pular chunk vazio (importante para performance)
+    if chunk.empty:
+        continue
 
-    # autóctone = 1 ou 2
-    chunk = chunk[chunk["TPAUTOCTO"].isin([1, 2])]
+    # converter para tabela PyArrow
+    table = pa.Table.from_pandas(chunk)
 
-    # evolução = óbito por dengue
-    chunk = chunk[chunk["EVOLUCAO"] == 2]
+    # inicializar writer
+    if parquet_writer is None:
+        parquet_writer = pq.ParquetWriter(PARQUET_PATH, table.schema)
 
-    df_list.append(chunk)
-
-# ==============================
-# CONSOLIDAÇÃO
-# ==============================
-
-df_final = pd.concat(df_list, ignore_index=True)
-
-print("Dados consolidados.")
+    parquet_writer.write_table(table)
 
 # ==============================
-# SALVAR PARQUET
+# FINALIZAÇÃO
 # ==============================
 
-print("Salvando em Parquet...")
+if parquet_writer:
+    parquet_writer.close()
 
-df_final.to_parquet(PARQUET_PATH, index=False)
-
-print(f"Arquivo salvo em: {PARQUET_PATH}")
-
+print(f"\nArquivo salvo em: {PARQUET_PATH}")
 print("Processo concluído.")

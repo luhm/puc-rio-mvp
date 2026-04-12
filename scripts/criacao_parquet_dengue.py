@@ -1,7 +1,10 @@
 import os
+import shutil
 import requests
 import zipfile
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 # ==============================
 # CONFIGURAÇÕES
@@ -9,53 +12,22 @@ import pandas as pd
 
 URL = "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/SINAN/Dengue/csv/DENGBR25.csv.zip"
 
-ZIP_PATH = "data/raw/DENGBR25.csv.zip"
+ZIP_PATH = "data/download/DENGBR25.csv.zip"
 EXTRACT_PATH = "data/raw/"
 PARQUET_PATH = "data/processed/dengue_2025.parquet"
 
 CHUNKSIZE = 100_000
 
-# COLUNAS = [
-#     "TP_NOT",        # tipo de notificação
-#     "NU_ANO",        # ano notificação
-#     "SG_UF_NOT",     # UF notificação
-#     "id_municip",    # município notificação
-#     "dt_sin_pri",
-#     "ano_nasc",   # ano nascimento
-#     "NU_IDADE_N",    # idade
-#     "CS_SEXO",       # sexo
-#     "CS_GESTANT",    # gestante
-#     "CS_RACA",       # raça/cor
-#     "CS_ESCOL_N",    # escolaridade
-#     "id_pais",
-#     "CS_OCUPA_N",    # ocupação
-#     "CLASSI_FIN",    # classificação final
-#     "tpautocto",      # autóctone
-#     "coufinf",     # UF infecção
-#     "copaisinf",       # país infecção
-#     "comuninf",   # município infecção
-#     "EVOLUCAO"       # evolução
-# ]
-
 COLUNAS = [
-    'TP_NOT',
-    'NU_ANO',
     'SG_UF_NOT',
     'ID_MUNICIP',
     'DT_SIN_PRI',
     'ANO_NASC',
-    'NU_IDADE_N',
     'CS_SEXO',
     'CS_GESTANT',
     'CS_RACA',
     'CS_ESCOL_N',
-    'ID_PAIS',
-    'ID_OCUPA_N',
     'CLASSI_FIN',
-    'TPAUTOCTO',
-    'COUFINF',
-    'COPAISINF',
-    'COMUNINF',
     'EVOLUCAO'
 ]
 
@@ -65,6 +37,7 @@ COLUNAS = [
 
 os.makedirs("data/raw", exist_ok=True)
 os.makedirs("data/processed", exist_ok=True)
+os.makedirs("data/download", exist_ok=True)
 
 # ==============================
 # DOWNLOAD
@@ -81,6 +54,17 @@ with requests.get(URL, stream=True) as r:
 print("Download concluído.")
 
 # ==============================
+# LIMPAR PASTA ANTES DE EXTRAIR
+# ==============================
+
+print("Limpando pasta de extração...")
+
+if os.path.exists(EXTRACT_PATH):
+    shutil.rmtree(EXTRACT_PATH)
+
+os.makedirs(EXTRACT_PATH, exist_ok=True)
+
+# ==============================
 # EXTRAÇÃO
 # ==============================
 
@@ -92,27 +76,26 @@ with zipfile.ZipFile(ZIP_PATH, 'r') as zip_ref:
 print("Extração concluída.")
 
 # ==============================
-# IDENTIFICAR CSV
+# IDENTIFICAR CSV CORRETO
 # ==============================
 
-csv_files = [f for f in os.listdir(EXTRACT_PATH) if f.endswith(".csv")]
+csv_files = [
+    f for f in os.listdir(EXTRACT_PATH)
+    if "DENGBR25" in f and f.endswith(".csv")
+]
+
+print("Arquivos encontrados:", csv_files)
+
+if not csv_files:
+    raise Exception("Nenhum CSV encontrado!")
+
 csv_path = os.path.join(EXTRACT_PATH, csv_files[0])
 
-print(f"Arquivo CSV encontrado: {csv_path}")
+print(f"Arquivo CSV selecionado: {csv_path}")
 
 # ==============================
 # PROCESSAMENTO EM CHUNKS
 # ==============================
-
-# df_preview = pd.read_csv(
-#     csv_path,
-#     sep=",",
-#     encoding="latin1",
-#     nrows=5
-# )
-
-# print(df_preview.columns.tolist())
-
 
 print("Processando dados...")
 
@@ -121,48 +104,40 @@ chunks = pd.read_csv(
     sep=",",
     encoding="latin1",
     usecols=COLUNAS,
+    dtype=str,
     chunksize=CHUNKSIZE
 )
 
-df_list = []
+parquet_writer = None
+total_linhas = 0
 
 for i, chunk in enumerate(chunks):
-    print(f"Chunk {i+1}")
+    print(f"\nChunk {i+1} - linhas: {len(chunk)}")
 
-    # ==========================
-    # FILTROS (SUAS REGRAS)
-    # ==========================
+    total_linhas += len(chunk)
 
-    # tipo notificação = 2 (individual)
-    chunk = chunk[chunk["TP_NOT"] == 2]
+    if chunk.empty:
+        continue
 
-    # classificação final = 1
-    chunk = chunk[chunk["CLASSI_FIN"] == 1]
+    # converter para tabela PyArrow
+    table = pa.Table.from_pandas(chunk)
+    print(f"Schema do chunk {i+1}:\n{table.schema}")
 
-    # autóctone = 1 ou 2
-    chunk = chunk[chunk["TPAUTOCTO"].isin([1, 2])]
+    # inicializar writer uma única vez
+    if parquet_writer is None:
+        parquet_writer = pq.ParquetWriter(PARQUET_PATH, table.schema)
 
-    # evolução = óbito por dengue
-    chunk = chunk[chunk["EVOLUCAO"] == 2]
-
-    df_list.append(chunk)
+    parquet_writer.write_table(table)
 
 # ==============================
-# CONSOLIDAÇÃO
+# FINALIZAÇÃO
 # ==============================
 
-df_final = pd.concat(df_list, ignore_index=True)
+if parquet_writer:
+    parquet_writer.close()
 
-print("Dados consolidados.")
-
-# ==============================
-# SALVAR PARQUET
-# ==============================
-
-print("Salvando em Parquet...")
-
-df_final.to_parquet(PARQUET_PATH, index=False)
-
+print("\n=================================")
+print(f"TOTAL DE LINHAS PROCESSADAS: {total_linhas}")
 print(f"Arquivo salvo em: {PARQUET_PATH}")
-
 print("Processo concluído.")
+print("=================================")
